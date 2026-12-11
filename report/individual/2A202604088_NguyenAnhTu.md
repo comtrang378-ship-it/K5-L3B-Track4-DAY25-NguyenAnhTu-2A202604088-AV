@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | C | Margin lớn hơn an toàn hơn nhưng dễ không tìm được đường. | 2/3 seed có đường hợp lệ và follower tới đích, không va chạm. Seed `3236102278635734263` có đường không hợp lệ và follower va chạm. Độ cong lớn nhất ghi nhận là `0.334465 1/m`. | Đúng một phần. | Hai seed đầu chạy thành công; seed thứ ba cho thấy tăng margin không đảm bảo đường sau rút gọn và bo góc vẫn bám được. |
 | A | Stanley ổn định hơn Pure Pursuit ở trễ cao; hỏng trước ở 30 m/s, trễ 0,3 s. | Pure Pursuit hoàn thành đến trễ 0,2 s ở cả 15/23/30 m/s và hỏng ở 0,3 s. Stanley hoàn thành đến 0,2 s ở 15 m/s, nhưng hỏng từ 0,2 s ở 23 và 30 m/s; ở 0,3 s cả ba mức tốc độ đều hỏng. | Đúng một phần. | Stanley có CTE thấp hơn Pure Pursuit ở các lượt thất bại tại 0,3 s, nhưng prediction chưa nêu việc Stanley đã hỏng ở 0,2 s tại 23 và 30 m/s. |
-| B | Dự đoán cấu hình tuning sẽ cân bằng tốt, kết quả eval có thể khác tuning. | Tune chọn `k_lat=2.5`, `k_soft=1.0`. Eval ở trễ 0 có 4/4 lượt hoàn thành; median CTE rms `0.2511 m`, jerk settled `6.1325 m/s³`, gia tốc ngang lớn nhất `1.0248 m/s²`. | Nhìn chung phù hợp, nhưng dự đoán khá chung. | Cấu hình được chọn đạt các ngưỡng đánh giá ở trễ 0, dù median CTE trên eval tốt hơn tuning (0.3406 m). |
+| B | Dự đoán cấu hình tuning sẽ cân bằng tốt, kết quả eval có thể khác tuning. | Tune chọn `k_lat=2.5`, `k_soft=1.0`. Eval ở trễ 0 có 4/4 lượt hoàn thành; median CTE rms `0.251 m`, jerk settled `6.132 m/s³`, gia tốc ngang lớn nhất `1.025 m/s²`. | Nhìn chung phù hợp, nhưng dự đoán khá chung. | Cấu hình được chọn đạt các ngưỡng đánh giá ở trễ 0, dù median CTE trên eval tốt hơn tuning (0.3406 m). |
 
 ## 1. Động học và đỗ xe (TN C)
 
@@ -71,16 +71,16 @@ Trong thời gian trễ, xe đi xấp xỉ `d = vτ`. Ví dụ `v=23 m/s`, `τ=0
 - `k_soft = 1.0`
 - Tuning: trễ `0.1 s`, 4 seed tuning, grid gồm 9 tổ hợp.
 
-Cả 9 tổ hợp đều hoàn thành đủ 4/4 lượt. Theo tiêu chí ưu tiên số lượt lỗi rồi median CTE rms, cấu hình `(2.5, 1.0)` đứng đầu với median CTE `0.3406 m`; cấu hình `(2.5, 2.0)` kế tiếp ở `0.3419 m`. Kết quả eval khác tuning: median CTE tại trễ 0 giảm còn `0.2511 m` trên 4 seed eval.
+Cả 9 tổ hợp đều hoàn thành đủ 4/4 lượt. Theo tiêu chí ưu tiên số lượt lỗi rồi median CTE rms, cấu hình `(2.5, 1.0)` đứng đầu với median CTE `0.3406 m`; cấu hình `(2.5, 2.0)` kế tiếp ở `0.3419 m`. Kết quả eval khác tuning: median CTE tại trễ 0 giảm còn `0.251 m` trên 4 seed eval.
 
 ### 3.2. Eval tại trễ 0
 
 | Metric | Đo được (median, 4 seed) | Ngưỡng | Đạt |
 |---|---:|---:|---|
 | Hoàn thành | 4/4 | 4/4 | Có |
-| CTE rms (m) | 0.2511 | ≤ 0.30 | Có |
-| `jerk_max_settled` (m/s³) | 6.1325 | ≤ 8 | Có |
-| Gia tốc ngang lớn nhất (m/s²) | 1.0248 | ≤ 3.0 | Có |
+| CTE rms (m) | 0.251 | ≤ 0.30 | Có |
+| `jerk_max_settled` (m/s³) | 6.132 | ≤ 8 | Có |
+| Gia tốc ngang lớn nhất (m/s²) | 1.025 | ≤ 3.0 | Có |
 | Thời gian hoàn thành (s) | 51.675 | — | — |
 
 Cả bốn lượt đều không va chạm; khoảng cách nhỏ nhất median là 1.50 m. Thời gian từng seed là 51.35, 51.60, 52.00 và 51.75 s.
@@ -89,7 +89,7 @@ Cả bốn lượt đều không va chạm; khoảng cách nhỏ nhất median l
 
 | Trễ actuator | Completed | Tiến độ median | CTE rms median (m) | Jerk settled median (m/s³) |
 |---|---:|---:|---:|---:|
-| 0 s | 4/4 | 100% | 0.2511 | 6.1325 |
+| 0 s | 4/4 | 100% | 0.251 | 6.132 |
 | 0.1 s | 4/4 | 100% | 0.2507 | 6.1678 |
 | 0.2 s | 0/4 | 9.38% | 1.0199 | 274.2130 |
 | 0.3 s | 0/4 | 7.18% | 0.8232 | 243.6485 |
@@ -114,7 +114,7 @@ Diffusion planner có thể học sinh quỹ đạo từ dữ liệu, nhưng đ�
 
 ## 5. Kết luận
 
-Trong bài này, em triển khai mô hình xe đạp, A* và xử lý đường đỗ, quỹ đạo đổi làn bậc năm, PID, Pure Pursuit, Stanley, LaneKeeper và Controller cao tốc. Bãi đỗ thành công 2/3 seed đã ghi nhận; Controller đạt 4/4 lượt eval tại trễ 0 với CTE rms median 0.2511 m và jerk settled median 6.1325 m/s³. Trễ 0,2–0,3 s làm Controller đã tune tại 0,1 s rời đường cả 4 seed, cho thấy bám đường cần xét tốc độ đi cùng trễ và không thể dựa riêng vào chất lượng quỹ đạo tham chiếu. Bài học chính là phải đánh giá planner, controller, giới hạn động học và actuator như một hệ thống kín.
+Trong bài này, em triển khai mô hình xe đạp, A* và xử lý đường đỗ, quỹ đạo đổi làn bậc năm, PID, Pure Pursuit, Stanley, LaneKeeper và Controller cao tốc. Bãi đỗ thành công 2/3 seed đã ghi nhận; Controller đạt 4/4 lượt eval tại trễ 0 với CTE rms median 0.251 m và jerk settled median 6.132 m/s³. Trễ 0,2–0,3 s làm Controller đã tune tại 0,1 s rời đường cả 4 seed, cho thấy bám đường cần xét tốc độ đi cùng trễ và không thể dựa riêng vào chất lượng quỹ đạo tham chiếu. Bài học chính là phải đánh giá planner, controller, giới hạn động học và actuator như một hệ thống kín.
 
 ## Ghi nhận hỗ trợ
 
