@@ -1,0 +1,235 @@
+﻿<div id="av-lab-sim">
+  <style>
+    #av-lab-sim { color: var(--foreground); display: grid; gap: calc(var(--font-size-base) * 0.8); }
+    #av-lab-sim h2 { margin: 0; }
+    #av-lab-sim .controls { display: flex; flex-wrap: wrap; align-items: end; gap: calc(var(--font-size-base) * 0.75); }
+    #av-lab-sim .field { display: grid; gap: calc(var(--font-size-base) * 0.25); min-width: 130px; flex: 1 1 150px; }
+    #av-lab-sim .field label { color: var(--muted-foreground); }
+    #av-lab-sim .actions { display: flex; gap: calc(var(--font-size-base) * 0.4); }
+    #av-lab-sim canvas { display: block; width: 100%; height: auto; color: var(--foreground); }
+    #av-lab-sim .readout { display: flex; flex-wrap: wrap; gap: 0.5rem 1.2rem; color: var(--muted-foreground); }
+    #av-lab-sim .readout strong { color: var(--foreground); font-weight: 500; }
+    #av-lab-sim .caption { color: var(--muted-foreground); }
+  </style>
+  <h2>Mô phỏng AV · Day 25</h2>
+  <div class="controls" aria-label="Điều khiển mô phỏng">
+    <div class="field">
+      <label class="form-label" for="av-mode">Kịch bản</label>
+      <select class="form-select" id="av-mode">
+        <option value="highway">Đổi làn · gặp xe chậm</option>
+        <option value="delay">Bám cua · trễ actuator</option>
+        <option value="parking">Đỗ xe · A*</option>
+      </select>
+    </div>
+    <div class="field" id="av-law-field">
+      <label class="form-label" for="av-law">Luật lái</label>
+      <select class="form-select" id="av-law">
+        <option value="pp">Pure Pursuit</option>
+        <option value="stanley">Stanley</option>
+      </select>
+    </div>
+    <div class="field">
+      <label class="form-label" for="av-speed">Tốc độ: <span id="av-speed-value">23</span> m/s</label>
+      <input class="form-range" id="av-speed" type="range" min="15" max="30" step="1" value="23">
+    </div>
+    <div class="field" id="av-delay-field">
+      <label class="form-label" for="av-delay">Trễ: <span id="av-delay-value">0.10</span> s</label>
+      <input class="form-range" id="av-delay" type="range" min="0" max="0.3" step="0.05" value="0.1">
+    </div>
+    <div class="actions">
+      <button class="btn btn-primary" id="av-play" type="button">Chạy</button>
+      <button class="btn" id="av-reset" type="button">Đặt lại</button>
+    </div>
+  </div>
+  <canvas id="av-scene" width="960" height="420" role="img" aria-label="Mô phỏng xe tự hành trên đường nhiều làn hoặc bãi đỗ dạng lưới"></canvas>
+  <div class="readout" id="av-readout" aria-live="polite"></div>
+  <div class="caption" id="av-caption">Mô phỏng minh hoạ dựa trên mô hình xe đạp, điều khiển phản hồi và dữ liệu AV-SIM của bài.</div>
+  <script>
+    (() => {
+      const root = document.getElementById('av-lab-sim');
+      const canvas = document.getElementById('av-scene');
+      const ctx = canvas.getContext('2d');
+      const mode = document.getElementById('av-mode');
+      const law = document.getElementById('av-law');
+      const speed = document.getElementById('av-speed');
+      const delay = document.getElementById('av-delay');
+      const play = document.getElementById('av-play');
+      const readout = document.getElementById('av-readout');
+      const caption = document.getElementById('av-caption');
+      const L = 2.8;
+      const colors = () => {
+        const css = getComputedStyle(root);
+        return {
+          fg: css.getPropertyValue('--foreground').trim() || 'currentColor',
+          muted: css.getPropertyValue('--muted-foreground').trim() || 'currentColor',
+          line: css.getPropertyValue('--border').trim() || 'currentColor',
+          ego: css.getPropertyValue('--viz-series-1').trim() || css.getPropertyValue('--primary').trim() || 'currentColor',
+          traffic: css.getPropertyValue('--viz-series-2').trim() || css.getPropertyValue('--orange').trim() || 'currentColor',
+          path: css.getPropertyValue('--viz-series-3').trim() || css.getPropertyValue('--green').trim() || 'currentColor',
+          obstacle: css.getPropertyValue('--destructive').trim() || 'currentColor'
+        };
+      };
+      let sim = null;
+      let running = false;
+      let raf = 0;
+      let last = 0;
+
+      function roadAt(s) {
+        const ds = 0.5;
+        const n = Math.max(1, Math.min(2400, Math.floor(s / ds)));
+        let x = 0, y = 0, yaw = 0;
+        for (let i = 0; i < n; i++) {
+          const q = i * ds;
+          const k = curvature(q + ds * 0.5);
+          yaw += k * ds;
+          x += Math.cos(yaw) * ds;
+          y += Math.sin(yaw) * ds;
+        }
+        return { x, y, yaw, k: curvature(s) };
+      }
+      function curvature(s) {
+        const start = 320, ramp = 50, end = 580;
+        const peak = 0.00316;
+        if (s < start || s > end) return 0;
+        if (s < start + ramp) return peak * 0.5 * (1 - Math.cos(Math.PI * (s - start) / ramp));
+        if (s < end - ramp) return peak;
+        return peak * 0.5 * (1 + Math.cos(Math.PI * (s - (end - ramp)) / ramp));
+      }
+      function laneXY(s, d) {
+        const p = roadAt(s);
+        return { x: p.x - Math.sin(p.yaw) * d, y: p.y + Math.cos(p.yaw) * d, yaw: p.yaw, k: p.k };
+      }
+      function newSim() {
+        if (mode.value === 'parking') {
+          const H = 18, W = 28, walls = new Set();
+          for (let r = 2; r < 16; r++) if (r < 8 || r > 10) walls.add(`${r},13`);
+          for (let c = 4; c < 12; c++) walls.add(`5,${c}`);
+          for (let c = 16; c < 25; c++) if (c !== 20) walls.add(`12,${c}`);
+          const start = [9, 2], goal = [4, 25];
+          const pq = [[0, start[0], start[1]]], dist = new Map([[`${start[0]},${start[1]}`, 0]]), prev = new Map();
+          const moves = [[-1,0,1],[1,0,1],[0,-1,1],[0,1,1],[-1,-1,Math.SQRT2],[-1,1,Math.SQRT2],[1,-1,Math.SQRT2],[1,1,Math.SQRT2]];
+          while (pq.length) {
+            pq.sort((a,b) => a[0]-b[0]);
+            const [f,r,c] = pq.shift(), key = `${r},${c}`, g = dist.get(key);
+            if (r === goal[0] && c === goal[1]) break;
+            for (const [dr,dc,cost] of moves) {
+              const nr=r+dr,nc=c+dc,nk=`${nr},${nc}`;
+              if(nr<0||nr>=H||nc<0||nc>=W||walls.has(nk)) continue;
+              if(dr&&dc&&(walls.has(`${r+dr},${c}`)||walls.has(`${r},${c+dc}`))) continue;
+              const ng=g+cost;
+              if(ng<(dist.get(nk)??Infinity)) { dist.set(nk,ng);prev.set(nk,key); const h=Math.hypot(goal[0]-nr,goal[1]-nc);pq.push([ng+h,nr,nc]); }
+            }
+          }
+          const path=[]; let key=`${goal[0]},${goal[1]}`;
+          while(key) { const [r,c]=key.split(',').map(Number);path.push([c,r]);if(key===`${start[0]},${start[1]}`)break;key=prev.get(key); }
+          return { kind:'parking', H,W,walls,path:path.reverse(),at:0,t:0 };
+        }
+        return { kind:mode.value, x:laneXY(0,0).x, y:laneXY(0,0).y, yaw:0, s:0, v:Number(speed.value), t:0,
+          d:0, lane:1, targetLane:1, plan:null, queue:[], steer:0, steerCmd:0, obstacleS:300, obstacleLane:1,
+          event:'Đang giữ làn giữa' };
+      }
+      function reset() { running=false;cancelAnimationFrame(raf);play.textContent='Chạy';sim=newSim();draw(); }
+      function samplePlan(t) {
+        if(!sim.plan) return sim.d;
+        const u=Math.max(0,Math.min(1,(t-sim.plan.t0)/sim.plan.T));
+        const smooth=10*u**3-15*u**4+6*u**5;
+        if(u>=1){sim.d=sim.plan.d1;sim.plan=null;sim.lane=sim.targetLane;}
+        return sim.plan ? sim.plan.d0+(sim.plan.d1-sim.plan.d0)*smooth : sim.d;
+      }
+      function update(dt) {
+        if(sim.kind==='parking') { sim.t+=dt;sim.at=Math.min(sim.path.length-1,sim.at+Number(speed.value)*dt/4);if(sim.at>=sim.path.length-1)running=false;return; }
+        sim.t += dt; sim.v=Number(speed.value);
+        const gap=sim.obstacleS-sim.s;
+        if(sim.kind==='highway'&&!sim.plan&&sim.targetLane===1&&gap<62&&gap>0) {
+          sim.targetLane=2;sim.plan={d0:sim.d,d1:3.7,t0:sim.t,T:4.5};sim.event='Xe chậm phía trước · chuyển làn trái';
+        }
+        if(sim.kind==='highway'&&!sim.plan&&sim.targetLane===2&&sim.s>sim.obstacleS+32) {
+          sim.targetLane=1;sim.plan={d0:sim.d,d1:0,t0:sim.t,T:4.5};sim.event='Đã vượt xe chậm · trở về làn giữa';
+        }
+        const dRef=sim.kind==='highway'?samplePlan(sim.t):0;
+        const p=laneXY(sim.s,dRef);
+        let steer=0;
+        if(law.value==='pp') {
+          const ld=Math.max(4,.5*sim.v),target=laneXY(sim.s+ld,dRef);
+          const dx=target.x-sim.x,dy=target.y-sim.y;
+          const lx=Math.cos(sim.yaw)*dx+Math.sin(sim.yaw)*dy;
+          const ly=-Math.sin(sim.yaw)*dx+Math.cos(sim.yaw)*dy;
+          steer=Math.atan2(2*L*ly,Math.max(1e-6,lx*lx+ly*ly));
+        } else {
+          const fx=sim.x+L*.5*Math.cos(sim.yaw),fy=sim.y+L*.5*Math.sin(sim.yaw);
+          const dx=fx-p.x,dy=fy-p.y;
+          const e=dx*(-Math.sin(p.yaw))+dy*Math.cos(p.yaw);
+          steer=((p.yaw-sim.yaw+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI+Math.atan2(-1.2*e,sim.v+2);
+          steer+=Math.atan(L*p.k);
+        }
+        sim.steerCmd=Math.max(-.55,Math.min(.55,steer));
+        const delayN=Math.round(Number(delay.value)/.05);
+        sim.queue.push(sim.steerCmd); if(sim.queue.length>delayN)sim.steer=sim.queue.shift();
+        const beta=Math.atan(.5*Math.tan(sim.steer));
+        sim.x+=sim.v*Math.cos(sim.yaw+beta)*dt;
+        sim.y+=sim.v*Math.sin(sim.yaw+beta)*dt;
+        sim.yaw+=sim.v/(L*.5)*Math.sin(beta)*dt;
+        const near=Math.round(sim.s*2)/2;
+        const rp=roadAt(near);
+        sim.s=Math.max(0,sim.s+sim.v*Math.cos(sim.yaw-rp.yaw)*dt);
+        const pos=roadAt(sim.s);
+        sim.d=-(sim.x-pos.x)*Math.sin(pos.yaw)+(sim.y-pos.y)*Math.cos(pos.yaw);sim.dRef=dRef;
+        if(sim.s>780||Math.abs(sim.d)>7.4){running=false;sim.event=Math.abs(sim.d)>7.4?'Xe lệch khỏi mặt đường':'Kết thúc đoạn mô phỏng';}
+      }
+      function drawCar(x,y,yaw,color,label,scale=1) {
+        ctx.save();ctx.translate(x,y);ctx.rotate(yaw);ctx.fillStyle=color;ctx.fillRect(-7*scale,-13*scale,14*scale,26*scale);
+        ctx.strokeStyle=colors().fg;ctx.lineWidth=1;ctx.strokeRect(-7*scale,-13*scale,14*scale,26*scale);
+        ctx.fillStyle=colors().fg;ctx.font='12px system-ui';ctx.textAlign='center';ctx.fillText(label,0,4*scale);ctx.restore();
+      }
+      function drawRoad() {
+        const c=colors(), W=canvas.width,H=canvas.height, scale=3.0,cx=W/2,cy=H*.74;
+        const toScreen=(x,y)=>{const dx=x-sim.x,dy=y-sim.y;const forward=dx*Math.cos(sim.yaw)+dy*Math.sin(sim.yaw);const lateral=-dx*Math.sin(sim.yaw)+dy*Math.cos(sim.yaw);return [cx+lateral*scale,cy-forward*scale];};
+        ctx.clearRect(0,0,W,H);
+        for(let lane=0;lane<4;lane++) {
+          ctx.beginPath();
+          for(let s=Math.max(0,sim.s-35),i=0;s<sim.s+95;s+=2,i++){const q=laneXY(s,(lane-1.5)*3.7),[px,py]=toScreen(q.x,q.y);if(i===0)ctx.moveTo(px,py);else ctx.lineTo(px,py);}
+          ctx.strokeStyle=c.line;ctx.lineWidth=lane===0||lane===3?2:1;ctx.setLineDash(lane===0||lane===3?[]:[8,8]);ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        const op=laneXY(sim.obstacleS,0),[ox,oy]=toScreen(op.x,op.y);drawCar(ox,oy,op.yaw-sim.yaw,c.traffic,'慢');
+        if(sim.targetLane!==sim.lane||sim.plan){const ref=laneXY(sim.s+12,sim.targetLane===2?3.7:0),[rx,ry]=toScreen(ref.x,ref.y);ctx.beginPath();ctx.arc(rx,ry,5,0,Math.PI*2);ctx.fillStyle=c.path;ctx.fill();}
+        const [ex,ey]=toScreen(sim.x,sim.y);drawCar(ex,ey,sim.yaw-sim.yaw,c.ego,'EGO');
+        const [bx,by]=toScreen(sim.x,sim.y);ctx.beginPath();ctx.moveTo(bx,by);const ahead=laneXY(sim.s+Math.max(4,.5*sim.v),sim.targetLane===2?3.7:0),[ax,ay]=toScreen(ahead.x,ahead.y);ctx.lineTo(ax,ay);ctx.strokeStyle=c.ego;ctx.globalAlpha=.45;ctx.lineWidth=2;ctx.stroke();ctx.globalAlpha=1;
+      }
+      function drawParking() {
+        const c=colors(),W=canvas.width,H=canvas.height,cell=Math.min((W-60)/sim.W,(H-45)/sim.H),x0=(W-cell*sim.W)/2,y0=(H-cell*sim.H)/2;
+        ctx.clearRect(0,0,W,H);
+        for(let r=0;r<sim.H;r++)for(let col=0;col<sim.W;col++){
+          ctx.strokeStyle=c.line;ctx.lineWidth=.6;ctx.strokeRect(x0+col*cell,y0+r*cell,cell,cell);
+          if(sim.walls.has(`${r},${col}`)){ctx.fillStyle=c.muted;ctx.fillRect(x0+col*cell+1,y0+r*cell+1,cell-2,cell-2);}
+        }
+        ctx.beginPath();sim.path.forEach(([col,r],i)=>{const x=x0+(col+.5)*cell,y=y0+(r+.5)*cell;if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);});ctx.strokeStyle=c.path;ctx.lineWidth=3;ctx.stroke();
+        const [sc,sr]=sim.path[0],[gc,gr]=sim.path.at(-1);ctx.fillStyle=c.path;ctx.beginPath();ctx.arc(x0+(sc+.5)*cell,y0+(sr+.5)*cell,cell*.28,0,Math.PI*2);ctx.fill();ctx.fillStyle=c.ego;ctx.beginPath();ctx.arc(x0+(gc+.5)*cell,y0+(gr+.5)*cell,cell*.28,0,Math.PI*2);ctx.fill();
+        const idx=Math.floor(sim.at),frac=sim.at-idx,a=sim.path[idx],b=sim.path[Math.min(idx+1,sim.path.length-1)];
+        const px=x0+(a[0]+.5+(b[0]-a[0])*frac)*cell,py=y0+(a[1]+.5+(b[1]-a[1])*frac)*cell;
+        ctx.fillStyle=c.traffic;ctx.beginPath();ctx.arc(px,py,cell*.22,0,Math.PI*2);ctx.fill();
+        ctx.fillStyle=c.fg;ctx.font='14px system-ui';ctx.textAlign='left';ctx.fillText('S · điểm đầu',x0,y0-10);ctx.textAlign='right';ctx.fillText('G · đích',x0+sim.W*cell,y0-10);
+      }
+      function draw() {
+        if(!sim)return;
+        if(sim.kind==='parking') { drawParking();readout.innerHTML=`<span><strong>A*</strong> · 8 hướng</span><span><strong>${sim.path.length}</strong> ô trên đường đi</span><span><strong>${Math.min(100,Math.round(sim.at/(sim.path.length-1)*100))}%</strong> tiến độ`;
+          caption.textContent='Lưới minh hoạ: vật cản được né bằng A* (8 hướng, không cắt góc); đường đi được vẽ màu xanh.'; }
+        else { drawRoad();const tau=Number(delay.value),dist=sim.v*tau,ld=Math.max(4,.5*sim.v);readout.innerHTML=`<span><strong>t</strong> ${sim.t.toFixed(1)} s</span><span><strong>v·τ</strong> ${dist.toFixed(1)} m</span><span><strong>look-ahead</strong> ${ld.toFixed(1)} m</span><span><strong>CTE</strong> ${(sim.d-(sim.dRef||0)).toFixed(2)} m</span><span>${sim.event}</span>`;
+          caption.textContent=sim.kind==='highway'?'Xe chậm ở làn giữa; controller minh hoạ đổi trái bằng quỹ đạo bậc năm, rồi nhập lại khi vượt qua.':'Đường cong và góc lái được mô phỏng bằng xe đạp; tăng trễ để quan sát sai số bám đường.'; }
+      }
+      function frame(ts) { if(!running)return; if(!last)last=ts;const elapsed=Math.min(.1,(ts-last)/1000);last=ts;const steps=Math.max(1,Math.round(elapsed/.05));for(let i=0;i<steps&&running;i++)update(.05);draw();if(running)raf=requestAnimationFrame(frame);else play.textContent='Chạy'; }
+      function persist(){try{window.openai?.setWidgetState({modelContent:{mode:mode.value,law:law.value,speed:Number(speed.value),delay:Number(delay.value)}}).catch(()=>{});}catch{}}
+      mode.addEventListener('change',()=>{document.getElementById('av-delay-field').hidden=mode.value==='parking';document.getElementById('av-law-field').hidden=mode.value==='parking';reset();persist();});
+      law.addEventListener('change',()=>{reset();persist();});
+      speed.addEventListener('input',()=>{document.getElementById('av-speed-value').textContent=speed.value;if(sim)sim.v=Number(speed.value);draw();persist();});
+      delay.addEventListener('input',()=>{document.getElementById('av-delay-value').textContent=Number(delay.value).toFixed(2);draw();persist();});
+      play.addEventListener('click',()=>{if(!sim)reset();running=!running;play.textContent=running?'Tạm dừng':'Chạy';last=0;if(running)raf=requestAnimationFrame(frame);});
+      document.getElementById('av-reset').addEventListener('click',()=>reset());
+      try { const saved=window.openai?.widgetState?.modelContent;if(saved){if(['highway','delay','parking'].includes(saved.mode))mode.value=saved.mode;if(['pp','stanley'].includes(saved.law))law.value=saved.law;if(Number.isFinite(saved.speed))speed.value=String(saved.speed);if(Number.isFinite(saved.delay))delay.value=String(saved.delay);document.getElementById('av-speed-value').textContent=speed.value;document.getElementById('av-delay-value').textContent=Number(delay.value).toFixed(2);} } catch {}
+      window.addEventListener('openai:set_globals',e=>{const s=e.detail?.globals?.widgetState?.modelContent;if(s){if(s.mode)mode.value=s.mode;if(s.law)law.value=s.law;if(s.speed)speed.value=String(s.speed);if(s.delay!==undefined)delay.value=String(s.delay);reset();}});
+      sim=newSim();draw();
+    })();
+  </script>
+</div>
+
+
